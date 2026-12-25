@@ -1,0 +1,93 @@
+name: render
+# Render repartido. O motor e as historias estao fechados (AES-256): so abrem aqui, com a chave secreta. Tudo o que sai tambem sai fechado.
+on:
+  workflow_dispatch:
+    inputs:
+      historia: {description: nome da historia, required: true}
+      modo: {description: qualidade, type: choice, options: [rapido, rascunho, final], default: rascunho}
+      pedaco: {description: quadros por maquina, default: "60"}
+      so: {description: refazer so estes pedacos (vazio = todos), default: ""}
+      reaproveita: {description: corrida de onde vem os outros pedacos (1 dia), default: ""}
+permissions: {contents: read, actions: read}
+env:
+  CHAVE: ${{ secrets.MOTOR_CHAVE }}
+  N: ${{ inputs.historia }}
+  MODO: ${{ inputs.modo }}
+  SKILL: ${{ github.workspace }}/motor
+jobs:
+  plano:
+    runs-on: ubuntu-latest
+    outputs: {pedacos: "${{ steps.p.outputs.pedacos }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: abre e compila
+        run: |
+          . ./fechado.sh; abre_tudo
+          calado g++ -std=c++20 -O3 -mavx2 -mfma -ffp-contract=fast -fno-math-errno -pthread -I motor/cpp "historias/$N/historia.cpp" -o filme
+          fecha filme.enc filme
+      - id: p
+        name: divide os quadros
+        env: {SO: "${{ inputs.so }}", PED: "${{ inputs.pedaco }}"}
+        run: |
+          ./filme cenas "historias/$N" > cenas.txt
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          n = int(os.environ["PED"]); P = []
+          for l in open("cenas.txt"):
+              c, a, b = l.split(); a, b = int(a), int(b)
+              P += [f"{c}:{q}-{min(b, q + n - 1)}" for q in range(a, b + 1, n)]
+          so = os.environ["SO"].split(); assert all(s in P for s in so), "pedaco desconhecido"
+          print("pedacos=" + json.dumps(so or P))
+          EOF
+      - uses: actions/upload-artifact@v4
+        with: {name: filme, path: filme.enc, retention-days: 1}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: registo-plano, path: registo.enc, retention-days: 3, if-no-files-found: ignore}
+  pedaco:
+    needs: plano
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: {item: "${{ fromJson(needs.plano.outputs.pedacos) }}"}
+    env: {ITEM: "${{ matrix.item }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: filme}
+      - name: renderiza
+        id: r
+        run: |
+          . ./fechado.sh; ffmpeg_novo; abre_tudo; abre filme.enc
+          calado ./filme "$MODO" "historias/$N" --apenas "$ITEM"
+          Q="q-${ITEM/:/_}"; echo "n=$Q" >> "$GITHUB_OUTPUT"; fecha "$Q.enc" -C "historias/$N/_obra/$MODO" .
+      - uses: actions/upload-artifact@v4
+        with: {name: "${{ steps.r.outputs.n }}", path: q-*.enc, retention-days: 1, compression-level: 0}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: "registo-${{ strategy.job-index }}", path: registo.enc, retention-days: 3, if-no-files-found: ignore}
+  monta:
+    needs: pedaco
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: filme}
+      - if: inputs.reaproveita != ''
+        uses: actions/download-artifact@v4
+        with: {pattern: q-*, merge-multiple: true, path: antes, run-id: "${{ inputs.reaproveita }}", github-token: "${{ github.token }}"}
+      - uses: actions/download-artifact@v4
+        with: {pattern: q-*, merge-multiple: true, path: agora}
+      - name: som e montagem
+        run: |
+          . ./fechado.sh; ffmpeg_novo; abre_tudo; abre filme.enc; D="historias/$N/_obra/$MODO"; mkdir -p "$D"
+          for p in antes agora; do for f in $p/q-*.enc; do [ -e "$f" ] && abre "$f" -C "$D"; done; done
+          calado ./filme som "historias/$N"
+          calado ./filme "$MODO" "historias/$N" --monta --saida "$PWD/video.mp4"
+          fecha video.enc video.mp4
+      - uses: actions/upload-artifact@v4
+        with: {name: "video-${{ inputs.modo }}", path: video.enc, retention-days: 3, compression-level: 0}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: registo-monta, path: registo.enc, retention-days: 3, if-no-files-found: ignore}
