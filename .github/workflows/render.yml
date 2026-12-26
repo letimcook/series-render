@@ -38,7 +38,7 @@ jobs:
         env: {MOTOR_IDIOMA: pt}
         run: |
           . ./fechado.sh; ffmpeg_novo
-          [ "$(cat "motor/historias/$N/som/sons.voz")" = "$(sha256sum < "motor/historias/$N/som/voz.wav" | cut -c1-16)" ] || { echo "a voz mudou: pedir primeiro a voz ou os testes"; exit 1; }
+          [ "$(tr -d '\r\n' < "motor/historias/$N/som/sons.voz")" = "$(sha256sum < "motor/historias/$N/som/voz.wav" | cut -c1-16)" ] || { echo "a voz mudou: pedir primeiro a voz ou os testes"; exit 1; }
           calado bash motor/motor.sh testa "$N"
       - id: p
         name: divide os quadros
