@@ -12,6 +12,8 @@ on:
       escala: {description: tamanho, default: "1"}
       raios: {description: raios por ponto, default: "64"}
       maquinas: {description: quantas maquinas, default: "15"}
+      etiqueta: {description: nome da entrega, default: cinema}
+      avisa: {description: "manda ao Telegram (sim/nao)", default: "sim"}
 permissions: {contents: read, actions: read}
 env:
   P: ${{ inputs.programa }}
@@ -59,9 +61,9 @@ jobs:
         with: {repository: "${{ env.FONTE }}", ref: "${{ inputs.fonte }}", ssh-key: "${{ secrets.MOTOR_GIT }}", path: motor}
       - uses: actions/download-artifact@v4
         with: {pattern: q-*, merge-multiple: true, path: partes}
-      - env: {TELEGRAM_TOKEN: "${{ secrets.TELEGRAM_TOKEN }}", TELEGRAM_CHAT: "${{ secrets.TELEGRAM_CHAT }}", PEDIDO: "${{ inputs.pedido }}", A: "${{ inputs.primeiro }}"}
+      - env: {TELEGRAM_TOKEN: "${{ secrets.TELEGRAM_TOKEN }}", TELEGRAM_CHAT: "${{ secrets.TELEGRAM_CHAT }}", PEDIDO: "${{ inputs.pedido }}", ETQ: "${{ inputs.etiqueta }}", AVISA: "${{ inputs.avisa }}", A: "${{ inputs.primeiro }}"}
         run: |
           . motor/nuvem/fechado.sh; ffmpeg_novo; mkdir -p qs sai; for f in partes/q-*.enc; do abre "$f" -C qs; done
           calado ffmpeg -y -loglevel error -framerate 30 -start_number "$A" -i qs/q%04d.png -c:v libx264 -preset slow -crf 14 -pix_fmt yuv420p -movflags +faststart "sai/$P.mp4"
           calado ffmpeg -y -loglevel error -framerate 30 -start_number "$A" -i qs/q%04d.png -vf "fps=6,scale=360:-2,tile=5x3" -frames:v 1 sai/folha.jpg
-          ls qs/*.png | wc -l > sai/registo.txt; bash motor/nuvem/entrega.sh sai "$PEDIDO" "$P" cinema; bash motor/nuvem/telegram.sh "Prova em modo cinema: $P" "sai/$P.mp4"
+          ls qs/*.png | wc -l > sai/registo.txt; bash motor/nuvem/entrega.sh sai "$PEDIDO" "$P" "$ETQ"; [ "$AVISA" = nao ] || bash motor/nuvem/telegram.sh "Prova em modo cinema: $P" "sai/$P.mp4"
