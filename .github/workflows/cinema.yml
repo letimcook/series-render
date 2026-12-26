@@ -1,0 +1,67 @@
+name: cinema
+# Provas em modo cinema, repartidas por varias maquinas. Nos registos so aparecem os tempos.
+run-name: "${{ inputs.pedido }}"
+on:
+  workflow_dispatch:
+    inputs:
+      pedido: {description: numero do pedido, required: true}
+      programa: {description: nome da prova, required: true}
+      fonte: {description: versao do motor (sha), required: true}
+      primeiro: {description: primeiro quadro, default: "0"}
+      ultimo: {description: ultimo quadro, required: true}
+      escala: {description: tamanho, default: "1"}
+      raios: {description: raios por ponto, default: "64"}
+      maquinas: {description: quantas maquinas, default: "15"}
+permissions: {contents: read, actions: read}
+env:
+  P: ${{ inputs.programa }}
+  FONTE: ${{ vars.MOTOR_FONTE || 'letimcook/motor-series' }}
+  CHAVE: ${{ secrets.MOTOR_CHAVE }}
+jobs:
+  parte:
+    runs-on: ubuntu-latest
+    outputs: {lista: "${{ steps.p.outputs.lista }}"}
+    steps:
+      - id: p
+        env: {A: "${{ inputs.primeiro }}", B: "${{ inputs.ultimo }}", M: "${{ inputs.maquinas }}"}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          a, b, m = (int(os.environ[k]) for k in "ABM"); n = -(-(b - a + 1) // min(m, 20)); print("lista=" + json.dumps([f"{q} {min(b, q + n - 1)}" for q in range(a, b + 1, n)]))
+          EOF
+  desenha:
+    needs: parte
+    runs-on: ubuntu-latest
+    strategy: {fail-fast: false, max-parallel: 20, matrix: {q: "${{ fromJson(needs.parte.outputs.lista) }}"}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: "${{ env.FONTE }}", ref: "${{ inputs.fonte }}", ssh-key: "${{ secrets.MOTOR_GIT }}", path: motor}
+      - uses: actions/cache@v4
+        with: {path: "~/oidn", key: oidn-2.5.1-linux}
+      - name: desenha
+        env: {Q: "${{ matrix.q }}", E: "${{ inputs.escala }}", R: "${{ inputs.raios }}"}
+        run: |
+          . motor/nuvem/fechado.sh; ffmpeg_novo; X=oidn-2.5.1.x86_64.linux; mkdir -p ~/oidn sai; cd ~/oidn; H=743c3e2aff8c220d5d70fe6cb970fb3d36f2702d2693c61d1d148e404cf37cd6
+          echo "$H  $X.tar.gz" | sha256sum -c --quiet 2>/dev/null || { curl -sL --retry 4 -o $X.tar.gz "https://github.com/RenderKit/oidn/releases/download/v2.5.1/$X.tar.gz"; echo "$H  $X.tar.gz" | sha256sum -c --quiet; }; tar xzf $X.tar.gz; export OIDN=$PWD/$X/bin/oidnDenoise SKILL=$GITHUB_WORKSPACE/motor; cd - > /dev/null
+          calado g++ -std=c++20 -O3 -mavx2 -mfma -ffp-contract=fast -fno-math-errno -pthread -I motor/cpp "motor/provas/$P.cpp" -o prova
+          set -o pipefail; ./prova $Q "$E" "$R" sai 2> registo.txt | grep --line-buffered TEMPO || { fecha registo.enc registo.txt; exit 1; }
+          fecha "q-${Q/ /_}.enc" -C sai .
+      - uses: actions/upload-artifact@v4
+        with: {name: "q-${{ strategy.job-index }}", path: q-*.enc, retention-days: 1, compression-level: 0}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: "registo-${{ strategy.job-index }}", path: registo.enc, retention-days: 1, if-no-files-found: ignore}
+  monta:
+    needs: desenha
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: "${{ env.FONTE }}", ref: "${{ inputs.fonte }}", ssh-key: "${{ secrets.MOTOR_GIT }}", path: motor}
+      - uses: actions/download-artifact@v4
+        with: {pattern: q-*, merge-multiple: true, path: partes}
+      - env: {TELEGRAM_TOKEN: "${{ secrets.TELEGRAM_TOKEN }}", TELEGRAM_CHAT: "${{ secrets.TELEGRAM_CHAT }}", PEDIDO: "${{ inputs.pedido }}", A: "${{ inputs.primeiro }}"}
+        run: |
+          . motor/nuvem/fechado.sh; ffmpeg_novo; mkdir -p qs sai; for f in partes/q-*.enc; do abre "$f" -C qs; done
+          calado ffmpeg -y -loglevel error -framerate 30 -start_number "$A" -i qs/q%04d.png -c:v libx264 -preset slow -crf 14 -pix_fmt yuv420p -movflags +faststart "sai/$P.mp4"
+          calado ffmpeg -y -loglevel error -framerate 30 -start_number "$A" -i qs/q%04d.png -vf "fps=6,scale=360:-2,tile=5x3" -frames:v 1 sai/folha.jpg
+          ls qs/*.png | wc -l > sai/registo.txt; bash motor/nuvem/entrega.sh sai "$PEDIDO" "$P" cinema; bash motor/nuvem/telegram.sh "Prova em modo cinema: $P" "sai/$P.mp4"
