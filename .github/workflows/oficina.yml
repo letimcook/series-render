@@ -1,0 +1,102 @@
+name: oficina
+# Voz, testes, imagens de prova e agendamento. O motor vem do repositorio privado, por uma chave so para isso. Nos registos nao aparece nada da historia.
+run-name: "${{ inputs.pedido }}"
+on:
+  workflow_dispatch:
+    inputs:
+      pedido: {description: numero do pedido, required: true}
+      historia: {description: nome da historia, required: true}
+      tarefa: {description: o que fazer, type: choice, options: [voz, testa, prova, ensaia, publica], required: true}
+      fonte: {description: versao do motor (sha), required: true}
+      rotulo: {description: nome das imagens, default: prova}
+      quadros: {description: "quadros, separados por virgulas", default: ""}
+      quando: {description: "dia e hora de Maputo, AAAA-MM-DDTHH:MM", default: ""}
+      corrida: {description: corrida do video final, default: ""}
+      aval: {description: frase do aval, default: ""}
+permissions: {contents: read, actions: read}
+env:
+  N: ${{ inputs.historia }}
+  T: ${{ inputs.tarefa }}
+  PEDIDO: ${{ inputs.pedido }}
+  ROTULO: ${{ inputs.rotulo }}
+  QUADROS: ${{ inputs.quadros }}
+  FONTE: ${{ vars.MOTOR_FONTE || 'letimcook/motor-series' }}
+  PYTHONUTF8: "1"
+  MOTOR_IDIOMA: pt
+jobs:
+  parte:
+    if: inputs.tarefa == 'prova'
+    runs-on: ubuntu-latest
+    outputs: {lista: "${{ steps.p.outputs.lista }}"}
+    steps:
+      - id: p
+        name: divide os quadros pelas maquinas
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          q = [int(x) for x in os.environ["QUADROS"].split(",") if x.strip()]; assert 0 < len(q) <= 120
+          n = max(2, -(-len(q) // 15)); print("lista=" + json.dumps([{"i": f"{k:02d}", "q": ",".join(map(str, q[a:a + n]))} for k, a in enumerate(range(0, len(q), n), 1)]))
+          EOF
+  desenha:
+    needs: parte
+    runs-on: ubuntu-latest
+    strategy: {fail-fast: false, max-parallel: 15, matrix: {p: "${{ fromJson(needs.parte.outputs.lista) }}"}}
+    env: {I: "${{ matrix.p.i }}", Q: "${{ matrix.p.q }}", CHAVE: "${{ secrets.MOTOR_CHAVE }}"}
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: "${{ env.FONTE }}", ref: "${{ inputs.fonte }}", ssh-key: "${{ secrets.MOTOR_GIT }}", path: motor}
+      - name: desenha
+        run: |
+          . motor/nuvem/fechado.sh; ffmpeg_novo
+          calado bash motor/motor.sh prova "$N" "p$I" "$Q"; mv "motor/historias/$N/_obra/p$I.jpg" .; fecha "p$I.enc" "p$I.jpg"
+      - uses: actions/upload-artifact@v4
+        with: {name: "p${{ matrix.p.i }}", path: "p*.enc", retention-days: 1}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: "registo-${{ matrix.p.i }}", path: registo.enc, retention-days: 1, if-no-files-found: ignore}
+  faz:
+    needs: desenha
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env: {CHAVE: "${{ secrets.MOTOR_CHAVE }}"}
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: "${{ env.FONTE }}", ref: "${{ inputs.fonte }}", ssh-key: "${{ secrets.MOTOR_GIT }}", path: motor}
+      - if: inputs.tarefa == 'prova'
+        uses: actions/download-artifact@v4
+        with: {merge-multiple: true, path: partes}
+      - if: inputs.tarefa == 'voz' || inputs.tarefa == 'testa'
+        uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - if: inputs.tarefa == 'voz' || inputs.tarefa == 'testa'
+        uses: actions/cache@v4
+        with: {path: "~/voz", key: voz-kokoro1.0-whisper-small-v1}
+      - name: trabalha
+        id: t
+        run: |
+          mkdir -p sai; . motor/nuvem/fechado.sh; set +e
+          case $T in
+            prova) for f in partes/p*.enc; do [ -e "$f" ] && abre "$f" -C sai; done; for f in partes/registo*.enc; do [ -e "$f" ] && abre "$f" && cat registo.txt >> sai/registo.txt; done; [ "${{ needs.desenha.result }}" = success ]; r=$?;;
+            voz|testa) bash motor/nuvem/trabalha.sh > sai/registo.txt 2>&1; r=$?;;
+            *) r=0;;
+          esac; echo "r=$r" >> "$GITHUB_OUTPUT"
+      - if: inputs.tarefa == 'ensaia' || inputs.tarefa == 'publica'
+        uses: actions/checkout@v4
+        with: {repository: "${{ vars.AGENDADOR || 'letimcook/globeshift-agendador' }}", ssh-key: "${{ secrets.AGENDADOR_GIT }}", path: agendador}
+      - if: inputs.tarefa == 'ensaia' || inputs.tarefa == 'publica'
+        uses: actions/download-artifact@v4
+        with: {name: video-final, run-id: "${{ inputs.corrida }}", github-token: "${{ github.token }}"}
+      - if: inputs.tarefa == 'ensaia' || inputs.tarefa == 'publica'
+        name: capa e agendamento
+        id: pub
+        env: {QUANDO: "${{ inputs.quando }}", AVAL: "${{ inputs.aval }}", YT_CLIENT_ID: "${{ secrets.YT_CLIENT_ID }}", YT_CLIENT_SECRET: "${{ secrets.YT_CLIENT_SECRET }}", YT_REFRESH_TOKEN: "${{ secrets.YT_REFRESH_TOKEN }}"}
+        run: |
+          . motor/nuvem/fechado.sh; set +e; ffmpeg_novo; abre video.enc
+          python3 motor/nuvem/publica.py > sai/registo.txt 2>&1; echo "r=$?" >> "$GITHUB_OUTPUT"
+      - name: entrega
+        if: always()
+        env: {TELEGRAM_TOKEN: "${{ secrets.TELEGRAM_TOKEN }}", TELEGRAM_CHAT: "${{ secrets.TELEGRAM_CHAT }}", RT: "${{ steps.t.outputs.r }}", RP: "${{ steps.pub.outputs.r }}"}
+        run: |
+          bash motor/nuvem/entrega.sh sai "$PEDIDO" "$N" "$T"
+          case $T in voz) bash motor/nuvem/telegram.sh "Voz de $N" sai/voz.mp3;; prova) bash motor/nuvem/telegram.sh "Imagens de $N ($ROTULO)" sai/*.jpg;; ensaia|publica) bash motor/nuvem/telegram.sh "$(grep -a '^RESUMO' sai/registo.txt | cut -c8-)" sai/inicio.jpg;; esac
+          [ "$RT" = 0 ] && [ "${RP:-0}" = 0 ]
