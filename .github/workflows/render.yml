@@ -33,6 +33,13 @@ jobs:
           . ./fechado.sh; abre_tudo
           calado g++ -std=c++20 -O3 -mavx2 -mfma -ffp-contract=fast -fno-math-errno -pthread -I motor/cpp "historias/$N/historia.cpp" -o filme
           fecha filme.enc filme
+      - name: testes (a mesma tranca do PC)
+        if: inputs.fonte != '' && inputs.reaproveita == ''
+        env: {MOTOR_IDIOMA: pt}
+        run: |
+          . ./fechado.sh; ffmpeg_novo
+          [ "$(cat "motor/historias/$N/som/sons.voz")" = "$(sha256sum < "motor/historias/$N/som/voz.wav" | cut -c1-16)" ] || { echo "a voz mudou: pedir primeiro a voz ou os testes"; exit 1; }
+          calado bash motor/motor.sh testa "$N"
       - id: p
         name: divide os quadros
         env: {SO: "${{ inputs.so }}", PED: "${{ inputs.pedaco }}"}
