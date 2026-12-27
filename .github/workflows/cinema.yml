@@ -14,6 +14,7 @@ on:
       raios: {description: raios por ponto, default: "64"}
       maquinas: {description: quantas maquinas, default: "15"}
       etiqueta: {description: nome da entrega, default: cinema}
+      saida: {description: "1 = entrega em 1080x1920 (amplia antes das legendas)", default: ""}
       avisa: {description: "manda ao Telegram (sim/nao)", default: "sim"}
 permissions: {contents: read, actions: read}
 env:
@@ -23,8 +24,19 @@ env:
 jobs:
   parte:
     runs-on: ubuntu-latest
-    outputs: {lista: "${{ steps.p.outputs.lista }}"}
+    outputs: {lista: "${{ steps.p.outputs.lista }}", recado: "${{ steps.t.outputs.recado }}"}
     steps:
+      - uses: actions/checkout@v4
+        with: {repository: "${{ env.FONTE }}", ref: "${{ inputs.fonte }}", ssh-key: "${{ secrets.MOTOR_GIT }}", path: motor}
+      - name: compila uma vez para todas
+        run: |
+          . motor/nuvem/fechado.sh; grep -rqs "quadros.hpp" "motor/provas/$P.cpp" motor/provas/pre_h.hpp motor/cpp/hp*.hpp || { echo "o programa nao sabe receber quadros soltos"; exit 1; }
+          calado g++ -std=c++20 -O3 -mavx2 -mfma -ffp-contract=fast -fno-math-errno -pthread -I motor/cpp "motor/provas/$P.cpp" -o prova; fecha prova.enc prova
+      - uses: actions/upload-artifact@v4
+        with: {name: programa, path: prova.enc, retention-days: 1, compression-level: 0}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: registo-compila, path: registo.enc, retention-days: 1, if-no-files-found: ignore}
       - id: p
         env: {A: "${{ inputs.primeiro }}", B: "${{ inputs.ultimo }}", M: "${{ inputs.maquinas }}", S: "${{ inputs.quadros }}"}
         run: |
@@ -33,10 +45,14 @@ jobs:
           a, b, m = (int(os.environ[k]) for k in "ABM"); L = set()
           for p in os.environ["S"].replace(" ", "").split(","):
               if p: u = p.split("-"); L |= set(range(int(u[0]), int(u[-1]) + 1))
-          L = sorted(L or range(a, b + 1)); m = min(m, 20, len(L))
+          L = sorted(L or range(a, b + 1)); m = min(m, 80, len(L))
           # alternados: cada maquina leva um pouco de cada cena, para acabarem todas ao mesmo tempo
           print("lista=" + json.dumps([" ".join(map(str, L[k::m])) for k in range(m)]))
           EOF
+      - id: t
+        if: inputs.avisa != 'nao'
+        env: {TELEGRAM_TOKEN: "${{ secrets.TELEGRAM_TOKEN }}", TELEGRAM_CHAT: "${{ secrets.TELEGRAM_CHAT }}"}
+        run: python3 motor/nuvem/progresso.py comeca "$P" >> "$GITHUB_OUTPUT" || true
   desenha:
     needs: parte
     runs-on: ubuntu-latest
@@ -44,22 +60,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {repository: "${{ env.FONTE }}", ref: "${{ inputs.fonte }}", ssh-key: "${{ secrets.MOTOR_GIT }}", path: motor}
+      - uses: actions/download-artifact@v4
+        with: {name: programa}
       - uses: actions/cache@v4
         with: {path: "~/oidn", key: oidn-2.5.1-linux}
       - name: desenha
-        env: {QUADROS: "${{ matrix.q }}", E: "${{ inputs.escala }}", R: "${{ inputs.raios }}"}
+        env: {QUADROS: "${{ matrix.q }}", E: "${{ inputs.escala }}", R: "${{ inputs.raios }}", SAIDA: "${{ inputs.saida }}"}
         run: |
-          . motor/nuvem/fechado.sh; ffmpeg_novo; X=oidn-2.5.1.x86_64.linux; mkdir -p ~/oidn sai; cd ~/oidn; H=743c3e2aff8c220d5d70fe6cb970fb3d36f2702d2693c61d1d148e404cf37cd6
+          . motor/nuvem/fechado.sh; ffmpeg_novo; abre prova.enc; X=oidn-2.5.1.x86_64.linux; mkdir -p ~/oidn sai; cd ~/oidn; H=743c3e2aff8c220d5d70fe6cb970fb3d36f2702d2693c61d1d148e404cf37cd6
           echo "$H  $X.tar.gz" | sha256sum -c --quiet 2>/dev/null || { curl -sL --retry 4 -o $X.tar.gz "https://github.com/RenderKit/oidn/releases/download/v2.5.1/$X.tar.gz"; echo "$H  $X.tar.gz" | sha256sum -c --quiet; }; tar xzf $X.tar.gz; export OIDN=$PWD/$X/bin/oidnDenoise SKILL=$GITHUB_WORKSPACE/motor; cd - > /dev/null
-          calado g++ -std=c++20 -O3 -mavx2 -mfma -ffp-contract=fast -fno-math-errno -pthread -I motor/cpp "motor/provas/$P.cpp" -o prova
-          grep -rqs "quadros.hpp" "motor/provas/$P.cpp" motor/cpp/hp*.hpp || { echo "o programa nao sabe receber quadros soltos"; exit 1; }
-          set -o pipefail; ./prova ${QUADROS%% *} ${QUADROS##* } "$E" "$R" sai 2> registo.txt | grep --line-buffered TEMPO || { fecha registo.enc registo.txt; exit 1; }
-          fecha "q-${QUADROS%% *}.enc" -C sai .
+          T=$QUADROS; set -o pipefail
+          # se o programa cair a meio, volta e faz so os quadros que faltam
+          for vez in 1 2 3; do F=""; for n in $T; do [ -s "sai/$(printf 'q%04d' $n).png" ] || F="$F $n"; done; F=${F# }; [ -z "$F" ] && break; QUADROS=$F ./prova ${F%% *} ${F##* } "$E" "$R" sai 2>> registo.txt | grep --line-buffered TEMPO || true; done
+          [ -z "$F" ] || { F=""; for n in $T; do [ -s "sai/$(printf 'q%04d' $n).png" ] || F="$F $n"; done; }; [ -z "$F" ] || { fecha registo.enc registo.txt; echo "faltam$F"; exit 1; }
+          fecha "q-${T%% *}.enc" -C sai .
       - uses: actions/upload-artifact@v4
         with: {name: "q-${{ strategy.job-index }}", path: q-*.enc, retention-days: 1, compression-level: 0}
       - if: failure()
         uses: actions/upload-artifact@v4
         with: {name: "registo-${{ strategy.job-index }}", path: registo.enc, retention-days: 1, if-no-files-found: ignore}
+      - if: always() && needs.parte.outputs.recado != ''
+        env: {TELEGRAM_TOKEN: "${{ secrets.TELEGRAM_TOKEN }}", TELEGRAM_CHAT: "${{ secrets.TELEGRAM_CHAT }}", GH_TOKEN: "${{ github.token }}", RECADO: "${{ needs.parte.outputs.recado }}"}
+        run: python3 motor/nuvem/progresso.py anda "$P" || true
   monta:
     needs: desenha
     runs-on: ubuntu-latest
@@ -71,6 +93,18 @@ jobs:
       - env: {TELEGRAM_TOKEN: "${{ secrets.TELEGRAM_TOKEN }}", TELEGRAM_CHAT: "${{ secrets.TELEGRAM_CHAT }}", PEDIDO: "${{ inputs.pedido }}", ETQ: "${{ inputs.etiqueta }}", AVISA: "${{ inputs.avisa }}", A: "${{ inputs.primeiro }}"}
         run: |
           . motor/nuvem/fechado.sh; ffmpeg_novo; mkdir -p qs sai; for f in partes/q-*.enc; do abre "$f" -C qs; done
-          calado ffmpeg -y -loglevel error -framerate 30 -pattern_type glob -i "qs/q*.png" -c:v libx264 -preset slow -crf 14 -pix_fmt yuv420p -movflags +faststart "sai/$P.mp4"
+          V="-framerate 30 -pattern_type glob -i qs/q*.png"; S=""; [ -f "motor/provas/$P.m4a" ] && S="-ss $(python3 -c "print($A/30)") -i motor/provas/$P.m4a -map 0:v -map 1:a -c:a aac -b:a 256k -shortest"
+          set -f; calado ffmpeg -y -loglevel error $V $S -c:v libx264 -preset slow -crf 15 -maxrate 11M -bufsize 22M -pix_fmt yuv420p -movflags +faststart "sai/$P.mp4"
+          # o Telegram aceita ate 50 MB: se passar, vai uma copia mais leve; a original fica guardada
+          T="sai/$P.mp4"; if [ $(stat -c %s "$T") -gt 47000000 ]; then T=leve.mp4; calado ffmpeg -y -loglevel error -i "sai/$P.mp4" -c:v libx264 -preset slow -b:v 5200k -maxrate 6500k -bufsize 9M -c:a copy -movflags +faststart $T; fi; set +f
           calado ffmpeg -y -loglevel error -framerate 30 -pattern_type glob -i "qs/q*.png" -vf "fps=6,scale=360:-2,tile=5x3" -frames:v 1 sai/folha.jpg
-          ls qs/*.png | wc -l > sai/registo.txt; bash motor/nuvem/entrega.sh sai "$PEDIDO" "$P" "$ETQ"; [ "$AVISA" = nao ] || bash motor/nuvem/telegram.sh "Prova em modo cinema: $P" "sai/$P.mp4"
+          ls qs/*.png | wc -l > sai/registo.txt; bash motor/nuvem/entrega.sh sai "$PEDIDO" "$P" "$ETQ"; [ "$AVISA" = nao ] || bash motor/nuvem/telegram.sh "Pronto: $P ($ETQ)" "$T"
+  parou:
+    needs: [parte, desenha, monta]
+    if: failure() && inputs.avisa != 'nao'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: "${{ env.FONTE }}", ref: "${{ inputs.fonte }}", ssh-key: "${{ secrets.MOTOR_GIT }}", path: motor}
+      - env: {TELEGRAM_TOKEN: "${{ secrets.TELEGRAM_TOKEN }}", TELEGRAM_CHAT: "${{ secrets.TELEGRAM_CHAT }}"}
+        run: python3 motor/nuvem/progresso.py parou "$P"
