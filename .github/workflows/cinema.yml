@@ -9,6 +9,7 @@ on:
       fonte: {description: versao do motor (sha), required: true}
       primeiro: {description: primeiro quadro, default: "0"}
       ultimo: {description: ultimo quadro, required: true}
+      quadros: {description: "so estes (ex.: 140-170,300); vazio = todos", default: ""}
       escala: {description: tamanho, default: "1"}
       raios: {description: raios por ponto, default: "64"}
       maquinas: {description: quantas maquinas, default: "15"}
@@ -25,11 +26,16 @@ jobs:
     outputs: {lista: "${{ steps.p.outputs.lista }}"}
     steps:
       - id: p
-        env: {A: "${{ inputs.primeiro }}", B: "${{ inputs.ultimo }}", M: "${{ inputs.maquinas }}"}
+        env: {A: "${{ inputs.primeiro }}", B: "${{ inputs.ultimo }}", M: "${{ inputs.maquinas }}", S: "${{ inputs.quadros }}"}
         run: |
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
           import json, os
-          a, b, m = (int(os.environ[k]) for k in "ABM"); n = -(-(b - a + 1) // min(m, 20)); print("lista=" + json.dumps([f"{q} {min(b, q + n - 1)}" for q in range(a, b + 1, n)]))
+          a, b, m = (int(os.environ[k]) for k in "ABM"); L = set()
+          for p in os.environ["S"].replace(" ", "").split(","):
+              if p: u = p.split("-"); L |= set(range(int(u[0]), int(u[-1]) + 1))
+          L = sorted(L or range(a, b + 1)); m = min(m, 20, len(L))
+          # alternados: cada maquina leva um pouco de cada cena, para acabarem todas ao mesmo tempo
+          print("lista=" + json.dumps([" ".join(map(str, L[k::m])) for k in range(m)]))
           EOF
   desenha:
     needs: parte
@@ -41,13 +47,14 @@ jobs:
       - uses: actions/cache@v4
         with: {path: "~/oidn", key: oidn-2.5.1-linux}
       - name: desenha
-        env: {Q: "${{ matrix.q }}", E: "${{ inputs.escala }}", R: "${{ inputs.raios }}"}
+        env: {QUADROS: "${{ matrix.q }}", E: "${{ inputs.escala }}", R: "${{ inputs.raios }}"}
         run: |
           . motor/nuvem/fechado.sh; ffmpeg_novo; X=oidn-2.5.1.x86_64.linux; mkdir -p ~/oidn sai; cd ~/oidn; H=743c3e2aff8c220d5d70fe6cb970fb3d36f2702d2693c61d1d148e404cf37cd6
           echo "$H  $X.tar.gz" | sha256sum -c --quiet 2>/dev/null || { curl -sL --retry 4 -o $X.tar.gz "https://github.com/RenderKit/oidn/releases/download/v2.5.1/$X.tar.gz"; echo "$H  $X.tar.gz" | sha256sum -c --quiet; }; tar xzf $X.tar.gz; export OIDN=$PWD/$X/bin/oidnDenoise SKILL=$GITHUB_WORKSPACE/motor; cd - > /dev/null
           calado g++ -std=c++20 -O3 -mavx2 -mfma -ffp-contract=fast -fno-math-errno -pthread -I motor/cpp "motor/provas/$P.cpp" -o prova
-          set -o pipefail; ./prova $Q "$E" "$R" sai 2> registo.txt | grep --line-buffered TEMPO || { fecha registo.enc registo.txt; exit 1; }
-          fecha "q-${Q/ /_}.enc" -C sai .
+          grep -rqs "quadros.hpp" "motor/provas/$P.cpp" motor/cpp/hp*.hpp || { echo "o programa nao sabe receber quadros soltos"; exit 1; }
+          set -o pipefail; ./prova ${QUADROS%% *} ${QUADROS##* } "$E" "$R" sai 2> registo.txt | grep --line-buffered TEMPO || { fecha registo.enc registo.txt; exit 1; }
+          fecha "q-${QUADROS%% *}.enc" -C sai .
       - uses: actions/upload-artifact@v4
         with: {name: "q-${{ strategy.job-index }}", path: q-*.enc, retention-days: 1, compression-level: 0}
       - if: failure()
@@ -64,6 +71,6 @@ jobs:
       - env: {TELEGRAM_TOKEN: "${{ secrets.TELEGRAM_TOKEN }}", TELEGRAM_CHAT: "${{ secrets.TELEGRAM_CHAT }}", PEDIDO: "${{ inputs.pedido }}", ETQ: "${{ inputs.etiqueta }}", AVISA: "${{ inputs.avisa }}", A: "${{ inputs.primeiro }}"}
         run: |
           . motor/nuvem/fechado.sh; ffmpeg_novo; mkdir -p qs sai; for f in partes/q-*.enc; do abre "$f" -C qs; done
-          calado ffmpeg -y -loglevel error -framerate 30 -start_number "$A" -i qs/q%04d.png -c:v libx264 -preset slow -crf 14 -pix_fmt yuv420p -movflags +faststart "sai/$P.mp4"
-          calado ffmpeg -y -loglevel error -framerate 30 -start_number "$A" -i qs/q%04d.png -vf "fps=6,scale=360:-2,tile=5x3" -frames:v 1 sai/folha.jpg
+          calado ffmpeg -y -loglevel error -framerate 30 -pattern_type glob -i "qs/q*.png" -c:v libx264 -preset slow -crf 14 -pix_fmt yuv420p -movflags +faststart "sai/$P.mp4"
+          calado ffmpeg -y -loglevel error -framerate 30 -pattern_type glob -i "qs/q*.png" -vf "fps=6,scale=360:-2,tile=5x3" -frames:v 1 sai/folha.jpg
           ls qs/*.png | wc -l > sai/registo.txt; bash motor/nuvem/entrega.sh sai "$PEDIDO" "$P" "$ETQ"; [ "$AVISA" = nao ] || bash motor/nuvem/telegram.sh "Prova em modo cinema: $P" "sai/$P.mp4"
