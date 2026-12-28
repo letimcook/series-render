@@ -86,7 +86,7 @@ jobs:
       - if: inputs.tarefa == 'ensaia' || inputs.tarefa == 'publica'
         name: capa e agendamento
         id: pub
-        env: {QUANDO: "${{ inputs.quando }}", AVAL: "${{ inputs.aval }}", YT_CLIENT_ID: "${{ secrets.YT_CLIENT_ID }}", YT_CLIENT_SECRET: "${{ secrets.YT_CLIENT_SECRET }}", YT_REFRESH_LOOKED_CRAZY: "${{ secrets.YT_REFRESH_LOOKED_CRAZY }}"}
+        env: {QUANDO: "${{ inputs.quando }}", AVAL: "${{ inputs.aval }}", YT_CLIENT_ID: "${{ secrets.LC_CLIENT_ID }}", YT_CLIENT_SECRET: "${{ secrets.LC_CLIENT_SECRET }}", YT_REFRESH_LOOKED_CRAZY: "${{ secrets.YT_REFRESH_LOOKED_CRAZY }}"}
         run: |
           . motor/nuvem/fechado.sh; set +e; ffmpeg_novo; abre video.enc
           python3 motor/nuvem/publica.py > sai/registo.txt 2>&1; echo "r=$?" >> "$GITHUB_OUTPUT"
