@@ -78,8 +78,8 @@ jobs:
           echo "$H  $X.tar.gz" | sha256sum -c --quiet 2>/dev/null || { curl -sL --retry 4 -o $X.tar.gz "https://github.com/RenderKit/oidn/releases/download/v2.5.1/$X.tar.gz"; echo "$H  $X.tar.gz" | sha256sum -c --quiet; }; tar xzf $X.tar.gz; export OIDN=$PWD/$X/bin/oidnDenoise SKILL=$GITHUB_WORKSPACE/motor; cd - > /dev/null
           T=$QUADROS; set -o pipefail
           # se o programa cair a meio, volta e faz so os quadros que faltam
-          for vez in 1 2 3; do F=""; for n in $T; do [ -s "sai/$(printf 'q%04d' $n).png" ] || F="$F $n"; done; F=${F# }; [ -z "$F" ] && break; printf '%s\n' $F | xargs -n 4 > grupos.txt
-            # recomeca o programa a cada 4 quadros, para a memoria nao se acumular; MEMORIA = o maximo de cada grupo
+          for vez in 1 2 3; do F=""; for n in $T; do [ -s "sai/$(printf 'q%04d' $n).png" ] || F="$F $n"; done; F=${F# }; [ -z "$F" ] && break; printf '%s\n' $F | xargs -n 2 > grupos.txt
+            # recomeca o programa a cada 2 quadros (a rua cheia chega a 13 GB com 4), para a memoria nao se acumular; MEMORIA = o maximo de cada grupo
             while read -r G; do rm -f mem.txt; QUADROS=$G /usr/bin/time -o mem.txt -f "MEMORIA %M KB" ./prova ${G%% *} ${G##* } "$E" "$R" sai 2>> registo.txt < /dev/null | grep --line-buffered TEMPO || true; grep -h MEMORIA mem.txt || true; done < grupos.txt; done
           [ -z "$F" ] || { F=""; for n in $T; do [ -s "sai/$(printf 'q%04d' $n).png" ] || F="$F $n"; done; }; [ -z "$F" ] || { fecha registo.enc registo.txt; echo "faltam$F"; exit 1; }
           fecha "q-${T%% *}.enc" -C sai .
