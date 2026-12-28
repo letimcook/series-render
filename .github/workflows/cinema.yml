@@ -17,7 +17,7 @@ on:
       raios2: {description: "raios no que conta a historia (vazio = iguais)", default: ""}
       saida: {description: "1 = entrega em 1080x1920 (amplia antes das legendas)", default: ""}
       avisa: {description: "manda ao Telegram (sim/nao)", default: "sim"}
-      reusa: {description: "corrida de onde vem o resto dos quadros (ate 1 dia depois); os desta tomam o lugar dos antigos", default: ""}
+      reusa: {description: "corrida de onde vem o resto dos quadros (ate 1 dia depois); os desta tomam o lugar dos antigos; duas corridas = ANTIGA,RECENTE", default: ""}
 permissions: {contents: read, actions: read}
 env:
   P: ${{ inputs.programa }}
@@ -99,12 +99,15 @@ jobs:
         with: {repository: "${{ env.FONTE }}", ref: "${{ inputs.fonte }}", ssh-key: "${{ secrets.MOTOR_GIT }}", path: motor}
       - if: inputs.reusa != ''
         uses: actions/download-artifact@v4
-        with: {pattern: q-*, merge-multiple: true, path: antigas, run-id: "${{ inputs.reusa }}", github-token: "${{ github.token }}"}
+        with: {pattern: q-*, merge-multiple: true, path: antigas, run-id: "${{ fromJSON(format('[{0}]', inputs.reusa))[0] }}", github-token: "${{ github.token }}"}
+      - if: contains(inputs.reusa, ',')
+        uses: actions/download-artifact@v4
+        with: {pattern: q-*, merge-multiple: true, path: antigas2, run-id: "${{ fromJSON(format('[{0}]', inputs.reusa))[1] }}", github-token: "${{ github.token }}"}
       - uses: actions/download-artifact@v4
         with: {pattern: q-*, merge-multiple: true, path: partes}
       - env: {TELEGRAM_TOKEN: "${{ secrets.TELEGRAM_TOKEN }}", TELEGRAM_CHAT: "${{ secrets.TELEGRAM_CHAT }}", REUSA: "${{ inputs.reusa }}", B: "${{ inputs.ultimo }}", PEDIDO: "${{ inputs.pedido }}", ETQ: "${{ inputs.etiqueta }}", AVISA: "${{ inputs.avisa }}", A: "${{ inputs.primeiro }}"}
         run: |
-          . motor/nuvem/fechado.sh; ffmpeg_novo; mkdir -p qs sai; for f in $([ -z "$REUSA" ] || ls antigas/q-*.enc) partes/q-*.enc; do abre "$f" -C qs; done
+          . motor/nuvem/fechado.sh; ffmpeg_novo; mkdir -p qs sai; for f in $([ -z "$REUSA" ] || ls antigas/q-*.enc; ls antigas2/q-*.enc 2> /dev/null || true) partes/q-*.enc; do abre "$f" -C qs; done
           [ -z "$REUSA" ] || { N=$(ls qs/q*.png | wc -l); echo "quadros $N de $((B-A+1))"; [ "$N" = $((B-A+1)) ]; }
           V="-framerate 30 -pattern_type glob -i qs/q*.png"; S=""; [ -f "motor/provas/$P.m4a" ] && S="-ss $(python3 -c "print($A/30)") -i motor/provas/$P.m4a -map 0:v -map 1:a -c:a aac -b:a 256k -shortest"
           set -f; calado ffmpeg -y -loglevel error $V $S -c:v libx264 -preset slow -crf 15 -maxrate 11M -bufsize 22M -pix_fmt yuv420p -movflags +faststart "sai/$P.mp4"
