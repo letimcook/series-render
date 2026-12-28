@@ -81,15 +81,12 @@ jobs:
             *) r=0;;
           esac; echo "r=$r" >> "$GITHUB_OUTPUT"
       - if: inputs.tarefa == 'ensaia' || inputs.tarefa == 'publica'
-        uses: actions/checkout@v4
-        with: {repository: "${{ vars.AGENDADOR || 'letimcook/globeshift-agendador' }}", ssh-key: "${{ secrets.AGENDADOR_GIT }}", path: agendador}
-      - if: inputs.tarefa == 'ensaia' || inputs.tarefa == 'publica'
         uses: actions/download-artifact@v4
         with: {name: video-final, run-id: "${{ inputs.corrida }}", github-token: "${{ github.token }}"}
       - if: inputs.tarefa == 'ensaia' || inputs.tarefa == 'publica'
         name: capa e agendamento
         id: pub
-        env: {QUANDO: "${{ inputs.quando }}", AVAL: "${{ inputs.aval }}", YT_CLIENT_ID: "${{ secrets.YT_CLIENT_ID }}", YT_CLIENT_SECRET: "${{ secrets.YT_CLIENT_SECRET }}", YT_REFRESH_TOKEN: "${{ secrets.YT_REFRESH_TOKEN }}"}
+        env: {QUANDO: "${{ inputs.quando }}", AVAL: "${{ inputs.aval }}", YT_CLIENT_ID: "${{ secrets.YT_CLIENT_ID }}", YT_CLIENT_SECRET: "${{ secrets.YT_CLIENT_SECRET }}", YT_REFRESH_LOOKED_CRAZY: "${{ secrets.YT_REFRESH_LOOKED_CRAZY }}"}
         run: |
           . motor/nuvem/fechado.sh; set +e; ffmpeg_novo; abre video.enc
           python3 motor/nuvem/publica.py > sai/registo.txt 2>&1; echo "r=$?" >> "$GITHUB_OUTPUT"
